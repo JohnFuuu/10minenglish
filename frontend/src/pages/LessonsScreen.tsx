@@ -154,6 +154,9 @@ export function LessonsScreen() {
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleSlots, setRescheduleSlots] = useState<string[] | null>(null);
   const [savingRescheduleId, setSavingRescheduleId] = useState<string | null>(null);
+  // The time the member picked, so it can stay filled green while the move
+  // saves: green reads as bookable or chosen, grey as not pickable.
+  const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   // null until the first tick fires — before that we fall back to the
   // server-computed `joinable` snapshot from the initial fetch.
   const [tickNow, setTickNow] = useState<number | null>(null);
@@ -181,12 +184,14 @@ export function LessonsScreen() {
     setConfirmingId(null);
     setReschedulingId(lesson.id);
     setRescheduleSlots(null);
+    setSelectedSlot(null);
     setRescheduleDate('');
   }
 
   async function loadSlots(lesson: LessonWithBuddy, date: string) {
     setRescheduleDate(date);
     setRescheduleSlots(null);
+    setSelectedSlot(null);
     if (!date) return;
     try {
       const res = await fetchBuddySlots(token!, lesson.buddyId, date, VIEWER_TIMEZONE);
@@ -200,6 +205,10 @@ export function LessonsScreen() {
   }
 
   async function handleReschedule(lesson: LessonWithBuddy, startTime: string) {
+    // The picked slot stays clickable so it can stay highlighted, so ignore a
+    // second tap while the first move is still saving.
+    if (savingRescheduleId) return;
+    setSelectedSlot(startTime);
     setSavingRescheduleId(lesson.id);
     try {
       const res = await rescheduleLesson(token!, lesson.id, startTime);
@@ -397,17 +406,24 @@ export function LessonsScreen() {
                     )}
                     {rescheduleSlots && rescheduleSlots.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-2">
-                        {rescheduleSlots.map((slot) => (
-                          <Button
-                            key={slot}
-                            variant="secondary"
-                            size="sm"
-                            disabled={savingRescheduleId === lesson.id}
-                            onClick={() => handleReschedule(lesson, slot)}
-                          >
-                            {formatSlotTime(slot)}
-                          </Button>
-                        ))}
+                        {rescheduleSlots.map((slot) => {
+                          const isSelected = selectedSlot === slot;
+                          return (
+                            <Button
+                              key={slot}
+                              // Filled green for the time they picked, outlined
+                              // for the other free ones; only the slots that
+                              // can't be picked right now grey out.
+                              variant={isSelected ? 'primary' : 'secondary'}
+                              size="sm"
+                              aria-pressed={isSelected}
+                              disabled={savingRescheduleId === lesson.id && !isSelected}
+                              onClick={() => handleReschedule(lesson, slot)}
+                            >
+                              {formatSlotTime(slot)}
+                            </Button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

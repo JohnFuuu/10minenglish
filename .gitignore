@@ -1,0 +1,3 @@
+# Claude Code's per-machine session state (settings.local.json records the
+# permissions granted on this machine) — never shared.
+.claude/

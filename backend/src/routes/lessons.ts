@@ -22,6 +22,7 @@ import {
   isLessonJoinable,
   isLessonUpcoming,
   isSlotBookable,
+  userHasConflict,
   type RecurringFrequency,
 } from '../services/lessonBooking.js';
 import { cancelLessonAsBuddy } from '../services/buddyCancellation.js';
@@ -156,7 +157,13 @@ export function createLessonsRouter(deps: LessonsRouterDependencies): Router {
     const candidates = generateCandidateSlots(date, viewerTimezone);
     const bookable: string[] = [];
     for (const candidate of candidates) {
-      if (await isSlotBookable(buddy, candidate)) bookable.push(candidate.toISOString());
+      if (!(await isSlotBookable(buddy, candidate))) continue;
+      // A time the viewer is already booked for, with this Buddy or any other,
+      // isn't on offer: booking or moving onto it is refused, so don't show it.
+      // (A Buddy or Admin viewing is never a Lesson's member, so this is a
+      // no-op for them.)
+      if (await userHasConflict(req.account!.accountId, candidate)) continue;
+      bookable.push(candidate.toISOString());
     }
 
     res.status(200).json({ slots: bookable });
@@ -213,6 +220,12 @@ export function createLessonsRouter(deps: LessonsRouterDependencies): Router {
 
     if (!(await isSlotBookable(buddy, instant))) {
       res.status(409).json({ error: 'That time is no longer available' });
+      return;
+    }
+    // The Buddy being free isn't enough: the member can't be in two meetings
+    // at once, and must not be charged as though they could.
+    if (await userHasConflict(user._id, instant)) {
+      res.status(409).json({ error: 'You already have a meeting at that time' });
       return;
     }
 
@@ -296,6 +309,14 @@ export function createLessonsRouter(deps: LessonsRouterDependencies): Router {
     // this exact request would book the date.
     const occurrences = [];
     for (const candidate of request.planned) {
+      // The member's own diary first, exactly as the booking loop reads it: a
+      // date they already have a meeting on is busy whoever else is free, so
+      // the calendar marks it busy rather than offering a date that would then
+      // be skipped.
+      if (await userHasConflict(req.account!.accountId, candidate)) {
+        occurrences.push({ startTime: candidate.toISOString(), available: false, status: 'busy' as const });
+        continue;
+      }
       const { status, buddy } = await dateStatus(candidate, request.fixedBuddy);
       occurrences.push({
         startTime: candidate.toISOString(),
@@ -330,6 +351,13 @@ export function createLessonsRouter(deps: LessonsRouterDependencies): Router {
     const booked: { lesson: LessonDocument; buddy: AccountDocument }[] = [];
     const skipped: { startTime: string; reason: string }[] = [];
     for (const candidate of planned) {
+      // The member's own clash settles the date before any Buddy is looked up:
+      // no Buddy can take a time the member is already booked for. Skipped and
+      // reported like any other busy date, never replaced by a later one.
+      if (await userHasConflict(user._id, candidate)) {
+        skipped.push({ startTime: candidate.toISOString(), reason: 'You already have a meeting at this time' });
+        continue;
+      }
       const targetBuddy = await buddyFor(candidate, fixedBuddy, allowAlternatives);
       if (!targetBuddy) {
         skipped.push({
@@ -468,6 +496,12 @@ export function createLessonsRouter(deps: LessonsRouterDependencies): Router {
     // overlaps its current slot isn't rejected as clashing with itself.
     if (!(await isSlotBookable(buddy, instant, lesson._id))) {
       res.status(409).json({ error: 'That time is no longer available' });
+      return;
+    }
+    // And the member has to be free then too — excluding this Lesson, which is
+    // the one being moved.
+    if (await userHasConflict(lesson.userId, instant, LESSON_DURATION_MINUTES, lesson._id)) {
+      res.status(409).json({ error: 'You already have another meeting at that time' });
       return;
     }
 
