@@ -137,6 +137,25 @@ export function generateCandidateSlots(dateISO: string, timezone: string): Date[
   return slots;
 }
 
+// Is one side's diary — a Buddy's or a member's — already busy over this
+// slot? `side` picks whose, so both checks draw the same overlap window.
+async function hasOverlappingLesson(
+  side: { buddyId: mongoose.Types.ObjectId | string } | { userId: mongoose.Types.ObjectId | string },
+  startTime: Date,
+  durationMinutes: number,
+  excludeLessonId?: mongoose.Types.ObjectId | string,
+): Promise<boolean> {
+  const lower = new Date(startTime.getTime() - durationMinutes * 60_000);
+  const upper = new Date(startTime.getTime() + durationMinutes * 60_000);
+  const conflict = await Lesson.findOne({
+    ...side,
+    status: 'upcoming',
+    startTime: { $gt: lower, $lt: upper },
+    ...(excludeLessonId ? { _id: { $ne: excludeLessonId } } : {}),
+  });
+  return conflict !== null;
+}
+
 export async function hasConflict(
   buddyId: mongoose.Types.ObjectId | string,
   startTime: Date,
@@ -145,15 +164,23 @@ export async function hasConflict(
   // itself when the new slot overlaps the old one.
   excludeLessonId?: mongoose.Types.ObjectId | string,
 ): Promise<boolean> {
-  const lower = new Date(startTime.getTime() - durationMinutes * 60_000);
-  const upper = new Date(startTime.getTime() + durationMinutes * 60_000);
-  const conflict = await Lesson.findOne({
-    buddyId,
-    status: 'upcoming',
-    startTime: { $gt: lower, $lt: upper },
-    ...(excludeLessonId ? { _id: { $ne: excludeLessonId } } : {}),
-  });
-  return conflict !== null;
+  return hasOverlappingLesson({ buddyId }, startTime, durationMinutes, excludeLessonId);
+}
+
+// The member's own diary rather than the Buddy's: a member can only be in one
+// meeting at a time, whoever teaches it, so a free Buddy isn't enough on its
+// own. Every path that puts a member in a meeting checks this alongside
+// hasConflict — without it a member can book two Buddies for the same minute
+// and be charged twice — and every path that offers times filters on it, so
+// what's offered is what can actually be booked.
+export async function userHasConflict(
+  userId: mongoose.Types.ObjectId | string,
+  startTime: Date,
+  durationMinutes: number = LESSON_DURATION_MINUTES,
+  // Set when moving an existing Lesson, same reason as in hasConflict.
+  excludeLessonId?: mongoose.Types.ObjectId | string,
+): Promise<boolean> {
+  return hasOverlappingLesson({ userId }, startTime, durationMinutes, excludeLessonId);
 }
 
 // One definition of "a Buddy a User may book": provisioned, in rotation, and
